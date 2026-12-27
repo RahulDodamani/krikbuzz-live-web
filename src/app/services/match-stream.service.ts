@@ -25,17 +25,15 @@ export class MatchStreamService {
   leaderboard = signal<LeaderboardEntry[]>([]);
   wsConnected = signal<boolean>(false);
   isOffline = signal<boolean>(!navigator.onLine);
-  notifEnabled = signal<boolean>(
-    typeof Notification !== 'undefined' &&
-      Notification.permission === 'granted' &&
-      localStorage.getItem('kb_wicket_alerts') !== 'false'
-  );
+  notifEnabled = signal<boolean>(localStorage.getItem('kb_wicket_alerts') === 'true');
+  wicketAlert = signal<string | null>(null);
 
   user = signal<UserDto | null>(this.loadSavedUser());
 
   private lastSeq = 0;
   private ws?: WebSocket;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private alertTimer?: ReturnType<typeof setTimeout>;
 
   constructor() {
     this.hydrateOfflineCache();
@@ -131,12 +129,11 @@ export class MatchStreamService {
           );
         }
 
-        // Bonus 1: Wicket Push Notification
+        // Bonus 1: Dual Wicket Push Notification + In-App Alert Banner (works in Incognito too)
         if (msg.data?.isWicket && this.notifEnabled()) {
-          this.triggerNotification(
-            'WICKET! Krikbuzz Live',
-            `${msg.data.batter} is OUT (${msg.data.wicketType}) b ${msg.data.bowler}!`
-          );
+          const text = `WICKET! ${msg.data.batter} is OUT (${msg.data.wicketType}) b ${msg.data.bowler}!`;
+          this.showInAppBanner(text);
+          this.triggerNotification('WICKET! Krikbuzz Live', text);
         }
       } else if (msg.type === 'commentary') {
         this.balls.update((prev) =>
@@ -155,6 +152,12 @@ export class MatchStreamService {
     };
   }
 
+  private showInAppBanner(message: string): void {
+    clearTimeout(this.alertTimer);
+    this.wicketAlert.set(message);
+    this.alertTimer = setTimeout(() => this.wicketAlert.set(null), 5000);
+  }
+
   private async triggerNotification(title: string, body: string): Promise<void> {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
 
@@ -168,39 +171,41 @@ export class MatchStreamService {
       }
       new Notification(title, { body });
     } catch {
-      new Notification(title, { body });
+      try {
+        new Notification(title, { body });
+      } catch {
+        // Ignored in Incognito where Notification constructor is restricted
+      }
     }
   }
 
   async enableWicketAlerts(): Promise<void> {
-    if (typeof Notification === 'undefined') {
-      alert('Notifications are not supported in this browser.');
-      return;
-    }
-
     if (this.notifEnabled()) {
       this.notifEnabled.set(false);
       localStorage.setItem('kb_wicket_alerts', 'false');
+      this.wicketAlert.set(null);
       return;
     }
 
-    const perm =
-      Notification.permission === 'granted'
-        ? 'granted'
-        : await Notification.requestPermission();
-
-    if (perm !== 'granted') {
-      alert('Browser notifications are blocked. Click the lock/tune icon next to the URL bar and set Notifications to Allow.');
-      return;
-    }
-
+    // Enable in-app alerts immediately (works even in Incognito mode)
     this.notifEnabled.set(true);
     localStorage.setItem('kb_wicket_alerts', 'true');
+    this.showInAppBanner('🔔 Wicket Alerts Enabled! You will be notified on every wicket.');
 
-    await this.triggerNotification(
-      '🔔 Wicket Alerts Enabled',
-      'You will receive live push notifications whenever a wicket falls!'
-    );
+    // Also request OS-level browser push permission when supported (non-Incognito)
+    if (typeof Notification !== 'undefined') {
+      const perm =
+        Notification.permission === 'granted'
+          ? 'granted'
+          : await Notification.requestPermission();
+
+      if (perm === 'granted') {
+        await this.triggerNotification(
+          '🔔 Wicket Alerts Enabled',
+          'You will receive live push notifications whenever a wicket falls!'
+        );
+      }
+    }
   }
 
   // Auth helpers
