@@ -26,10 +26,10 @@ export class MatchStreamService {
   wsConnected = signal<boolean>(false);
   isOffline = signal<boolean>(!navigator.onLine);
   notifEnabled = signal<boolean>(
-  typeof Notification !== 'undefined' &&
-    Notification.permission === 'granted' &&
-    localStorage.getItem('kb_wicket_alerts') !== 'false'
-);
+    typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted' &&
+      localStorage.getItem('kb_wicket_alerts') !== 'false'
+  );
 
   user = signal<UserDto | null>(this.loadSavedUser());
 
@@ -132,17 +132,12 @@ export class MatchStreamService {
         }
 
         // Bonus 1: Wicket Push Notification
-      if (
-  msg.data?.isWicket &&
-  this.notifEnabled() &&
-  typeof Notification !== 'undefined' &&
-  Notification.permission === 'granted'
-) {
-  new Notification('WICKET! Krikbuzz Live', {
-    body: `${msg.data.batter} is OUT (${msg.data.wicketType}) b ${msg.data.bowler}!`,
-  });
-}
-
+        if (msg.data?.isWicket && this.notifEnabled()) {
+          this.triggerNotification(
+            'WICKET! Krikbuzz Live',
+            `${msg.data.batter} is OUT (${msg.data.wicketType}) b ${msg.data.bowler}!`
+          );
+        }
       } else if (msg.type === 'commentary') {
         this.balls.update((prev) =>
           prev.map((b) => (b.seq === msg.seq ? { ...b, commentary: msg.text } : b))
@@ -160,8 +155,28 @@ export class MatchStreamService {
     };
   }
 
-   async enableWicketAlerts(): Promise<void> {
-    if (typeof Notification === 'undefined') return;
+  private async triggerNotification(title: string, body: string): Promise<void> {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          await reg.showNotification(title, { body, tag: 'krikbuzz-wicket' });
+          return;
+        }
+      }
+      new Notification(title, { body });
+    } catch {
+      new Notification(title, { body });
+    }
+  }
+
+  async enableWicketAlerts(): Promise<void> {
+    if (typeof Notification === 'undefined') {
+      alert('Notifications are not supported in this browser.');
+      return;
+    }
 
     if (this.notifEnabled()) {
       this.notifEnabled.set(false);
@@ -174,11 +189,19 @@ export class MatchStreamService {
         ? 'granted'
         : await Notification.requestPermission();
 
-    const enabled = perm === 'granted';
-    this.notifEnabled.set(enabled);
-    localStorage.setItem('kb_wicket_alerts', String(enabled));
-  }
+    if (perm !== 'granted') {
+      alert('Browser notifications are blocked. Click the lock/tune icon next to the URL bar and set Notifications to Allow.');
+      return;
+    }
 
+    this.notifEnabled.set(true);
+    localStorage.setItem('kb_wicket_alerts', 'true');
+
+    await this.triggerNotification(
+      '🔔 Wicket Alerts Enabled',
+      'You will receive live push notifications whenever a wicket falls!'
+    );
+  }
 
   // Auth helpers
   async login(email: string, password: string): Promise<void> {
